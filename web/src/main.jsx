@@ -42,6 +42,14 @@ function App() {
 
   const go = to => { location.hash = to; };
 
+  const checkLog = async () => {
+    try {
+      const r = await api('/log/verify');
+      setMessage(r.ok ? `Bid log intact: ${r.count} bid(s) checked.` : `Warning: the log was altered at bid #${r.brokenAt}.`);
+      scrollTo(0, 0);
+    } catch { setMessage('Could not check the log.'); }
+  };
+
   // Every form goes through here so errors are always shown.
   const submit = (path, build, next) => async e => {
     e.preventDefault();
@@ -83,6 +91,7 @@ function App() {
             <label>Your private maximum (₹)<input name="max" type="number" step="0.01" min="1" required /></label>
             <button>Place automatic bid</button>
           </form>}
+      <p><button type="button" onClick={checkLog}>Check bid log integrity</button></p>
     </section>
   );
   else if (page === 'login' || page === 'register') body = (

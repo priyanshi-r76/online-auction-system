@@ -23,6 +23,9 @@ test('register, sell, bid and protect maximums', async t => {
   assert.equal(second.data.price, 210000);
   assert.equal(second.data.leading, false);
   assert.ok(!JSON.stringify(second.data).includes('300000'));
+  assert.deepEqual((await call('/log/verify')).data, { ok: true, count: 2 });
+  app.db.exec('UPDATE bids SET max = max + 1 WHERE id = 1');
+  assert.equal((await call('/log/verify')).data.brokenAt, 1);
   for (let i = 0; i < 5; i++) await call('/login', { email: 'asha@x.test', password: 'wrong' });
   assert.equal((await call('/login', { email: 'asha@x.test', password: 'password123' })).status, 429);
 });

@@ -6,6 +6,20 @@ const { startEngine } = require('./engine');
 
 const scrypt = promisify(crypto.scrypt);
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+// Each bid's hash covers its contents and the previous hash, forming a chain.
+const linkHash = (prev, b) => sha(JSON.stringify([prev, b.id, b.auction_id, b.user_id, b.max, b.placed]));
+
+function verifyLog(db) {
+  let prev = '';
+  let count = 0;
+  for (const b of db.prepare('SELECT * FROM bids ORDER BY id').all()) {
+    if (b.hash !== linkHash(prev, b)) return { ok: false, count, brokenAt: b.id };
+    prev = b.hash;
+    count++;
+  }
+  return { ok: true, count };
+}
+
 const isAmount = n => Number.isSafeInteger(n) && n > 0 && n <= 1e11; // paise
 
 async function createApp(dbFile = 'auction.db') {
@@ -22,6 +36,17 @@ async function createApp(dbFile = 'auction.db') {
 
   if (!db.prepare('PRAGMA table_info(auctions)').all().some(c => c.name === 'category'))
     db.exec("ALTER TABLE auctions ADD COLUMN category TEXT NOT NULL DEFAULT 'Other'");
+
+  // Databases from before the log existed are chained once, as they stand now.
+  if (!db.prepare('PRAGMA table_info(bids)').all().some(c => c.name === 'hash')) {
+    db.exec('ALTER TABLE bids ADD COLUMN hash TEXT');
+    let prev = '';
+    for (const b of db.prepare('SELECT * FROM bids ORDER BY id').all()) {
+      prev = linkHash(prev, b);
+      db.prepare('UPDATE bids SET hash=? WHERE id=?').run(prev, b.id);
+    }
+  }
+  if (!verifyLog(db).ok) console.warn('WARNING: the bid log has been altered.');
 
   const engine = startEngine();
   const state = new Map(); // auction id -> latest engine reply
@@ -101,6 +126,9 @@ async function createApp(dbFile = 'auction.db') {
       reserveMet: s.reserveMet, leading: !!user && s.leader === user.id, mine: !!user && a.seller_id === user.id };
   };
 
+  // Returns only the result: published hashes could be used to guess private maximums.
+  app.get('/api/log/verify', (req, res) => res.json(verifyLog(db)));
+
   app.get('/api/me', (req, res) => res.json(req.user || null));
 
   app.get('/api/auctions', (req, res) =>
@@ -130,12 +158,16 @@ async function createApp(dbFile = 'auction.db') {
     if (!isAmount(max)) return bad(res, 'Enter a valid amount');
     const reply = await engine.send('BID', a.id, req.user.id, max);
     if (!reply.ok) return bad(res, 'Your maximum is too low', 409);
-    db.prepare('INSERT INTO bids(auction_id,user_id,max,placed) VALUES(?,?,?,?)').run(a.id, req.user.id, max, Date.now());
+    const last = db.prepare('SELECT id,hash FROM bids ORDER BY id DESC LIMIT 1').get();
+    const bid = { id: last ? last.id + 1 : 1, auction_id: a.id, user_id: req.user.id, max, placed: Date.now() };
+    db.prepare('INSERT INTO bids(id,auction_id,user_id,max,placed,hash) VALUES(?,?,?,?,?,?)')
+      .run(bid.id, bid.auction_id, bid.user_id, bid.max, bid.placed, linkHash(last?.hash ?? '', bid));
     state.set(a.id, reply);
     res.json(view(a, req.user));
   }).catch(() => bad(res, 'Could not place the bid', 500)));
 
   app.use(express.static(require('node:path').join(__dirname, '..', 'web', 'dist')));
+  app.db = db;
   app.close = () => { engine.stop(); db.close(); };
   return app;
 }
