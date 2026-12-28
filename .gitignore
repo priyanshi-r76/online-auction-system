@@ -1,0 +1,7 @@
+node_modules/
+*.db
+.env
+*.exe
+engine/engine
+engine/test_engine
+web/dist/
